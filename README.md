@@ -18,3 +18,13 @@ this uses a simple SQLite database, but you can easily replace it with whatever 
    ```
    $ streamlit run streamlit_app.py
    ```
+
+### Development
+
+The SQLite logic lives in `inventory_db.py` (separate from the Streamlit page in
+`streamlit_app.py`) so it can be tested without the UI runtime:
+
+```
+$ pip install pytest
+$ python -m pytest
+```
