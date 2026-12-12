@@ -90,31 +90,35 @@ def initialize_data(conn):
     conn.commit()
 
 
+INVENTORY_COLUMNS = [
+    "id",
+    "item_name",
+    "price",
+    "units_sold",
+    "units_left",
+    "cost_price",
+    "reorder_point",
+    "description",
+]
+
+
 def load_data(conn):
-    """Loads the inventory data from the database."""
+    """Loads the inventory data from the database.
+
+    Returns an empty DataFrame (with the inventory columns) when the
+    table cannot be read, e.g. the database file exists but the table
+    was dropped. Returning ``None`` here used to crash the page later
+    at ``df[df["units_left"] < ...]`` with a misleading TypeError.
+    """
     cursor = conn.cursor()
 
     try:
         cursor.execute("SELECT * FROM inventory")
         data = cursor.fetchall()
-    except:
-        return None
+    except sqlite3.Error:
+        return pd.DataFrame(columns=INVENTORY_COLUMNS)
 
-    df = pd.DataFrame(
-        data,
-        columns=[
-            "id",
-            "item_name",
-            "price",
-            "units_sold",
-            "units_left",
-            "cost_price",
-            "reorder_point",
-            "description",
-        ],
-    )
-
-    return df
+    return pd.DataFrame(data, columns=INVENTORY_COLUMNS)
 
 
 def update_data(conn, df, changes):
@@ -173,7 +177,7 @@ def update_data(conn, df, changes):
 """
 # :shopping_bags: Inventory tracker
 
-**Welcome to Alice's Corner Store's intentory tracker!**
+**Welcome to Alice's Corner Store's inventory tracker!**
 This page reads and writes directly from/to our inventory database.
 """
 
