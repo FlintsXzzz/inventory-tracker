@@ -11,8 +11,6 @@ st.set_page_config(
 )
 
 
-
-
 # -----------------------------------------------------------------------------
 # Draw the actual page, starting with the inventory table.
 
@@ -110,7 +108,7 @@ st.altair_chart(
         x="reorder_point",
         y="item_name",
     ),
-    use_container_width=True,
+    width="stretch",
 )
 
 st.caption("NOTE: The :diamonds: location shows the reorder point.")
@@ -133,5 +131,5 @@ st.altair_chart(
         x="units_sold",
         y=alt.Y("item_name").sort("-x"),
     ),
-    use_container_width=True,
+    width="stretch",
 )

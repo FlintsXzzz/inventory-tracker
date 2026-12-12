@@ -1,5 +1,11 @@
 .streamlit/secrets.toml
 
+# Runtime inventory database created next to inventory_db.py when the app runs
+inventory.db
+inventory.db-journal
+inventory.db-wal
+inventory.db-shm
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
