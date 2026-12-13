@@ -46,9 +46,15 @@ edited_df = st.data_editor(
     disabled=["id"],  # Don't allow editing the 'id' column.
     num_rows="dynamic",  # Allow appending/deleting rows.
     column_config={
-        # Show dollar sign before price columns.
-        "price": st.column_config.NumberColumn(format="$%.2f"),
-        "cost_price": st.column_config.NumberColumn(format="$%.2f"),
+        # Show dollar sign before price columns; amounts/counts are
+        # non-negative (also enforced in inventory_db.update_data).
+        "price": st.column_config.NumberColumn(format="$%.2f", min_value=0),
+        "cost_price": st.column_config.NumberColumn(format="$%.2f", min_value=0),
+        "units_sold": st.column_config.NumberColumn(format="%d", step=1, min_value=0),
+        "units_left": st.column_config.NumberColumn(format="%d", step=1, min_value=0),
+        "reorder_point": st.column_config.NumberColumn(
+            format="%d", step=1, min_value=0
+        ),
     },
     key="inventory_table",
 )

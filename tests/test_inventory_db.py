@@ -89,3 +89,57 @@ def test_update_data_with_no_changes_is_noop(db_path):
 
     assert len(load_data(conn)) == 22
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        {"price": -1},
+        {"cost_price": -0.5},
+        {"item_name": "   "},
+        {"units_left": 1.5},
+        {"units_sold": -2},
+        {"reorder_point": "abc"},
+    ],
+)
+def test_update_data_rejects_invalid_edited_rows(db_path, delta):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(conn, df, {"edited_rows": {0: delta}})
+
+    # Nothing was written: seed row 0 is untouched.
+    after = load_data(conn)
+    assert after.iloc[0]["item_name"] == "Bottled Water (500ml)"
+    assert after.iloc[0]["price"] == 1.5
+    conn.close()
+
+
+def test_update_data_rejects_invalid_added_rows(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(
+            conn,
+            df,
+            {
+                "added_rows": [
+                    {
+                        "item_name": "",
+                        "price": 1.0,
+                        "units_sold": 0,
+                        "units_left": 1,
+                        "cost_price": 0.5,
+                        "reorder_point": 0,
+                        "description": "blank name",
+                    }
+                ]
+            },
+        )
+
+    assert len(load_data(conn)) == 22
+    conn.close()
