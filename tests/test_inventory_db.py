@@ -189,3 +189,42 @@ def test_ensure_schema_is_idempotent_on_seeded_db(db_path):
 
     assert len(load_data(conn)) == 22
     conn.close()
+
+
+def test_initialize_data_is_idempotent(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    initialize_data(conn)
+    initialize_data(conn)
+
+    assert len(load_data(conn)) == 22
+    conn.close()
+
+
+def test_initialize_data_does_not_seed_nonempty_table(db_path):
+    conn, _ = connect_db(db_path)
+    ensure_schema(conn)
+    update_data(
+        conn,
+        load_data(conn),
+        {
+            "added_rows": [
+                {
+                    "item_name": "Only Item",
+                    "price": 1.0,
+                    "units_sold": 0,
+                    "units_left": 1,
+                    "cost_price": 0.5,
+                    "reorder_point": 0,
+                    "description": "pre-existing row",
+                }
+            ]
+        },
+    )
+
+    initialize_data(conn)
+
+    df = load_data(conn)
+    assert len(df) == 1
+    assert df.iloc[0]["item_name"] == "Only Item"
+    conn.close()

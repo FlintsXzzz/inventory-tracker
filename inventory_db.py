@@ -59,6 +59,13 @@ def initialize_data(conn):
 
     cursor.execute(CREATE_INVENTORY_TABLE_SQL)
 
+    # Idempotent: never seed a database that already has rows
+    # (a second call previously duplicated all 22 seed items).
+    cursor.execute("SELECT COUNT(*) FROM inventory")
+    if cursor.fetchone()[0]:
+        conn.commit()
+        return
+
     cursor.execute(
         """
         INSERT INTO inventory
