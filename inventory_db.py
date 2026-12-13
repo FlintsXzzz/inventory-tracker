@@ -27,24 +27,37 @@ def connect_db(db_path=None):
     return conn, db_was_just_created
 
 
+CREATE_INVENTORY_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS inventory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_name TEXT,
+    price REAL,
+    units_sold INTEGER,
+    units_left INTEGER,
+    cost_price REAL,
+    reorder_point INTEGER,
+    description TEXT
+)
+"""
+
+
+def ensure_schema(conn):
+    """Create the inventory table if it is missing (no seeding).
+
+    Covers databases that already exist as files but have no table
+    (e.g. a touched empty inventory.db, or a dropped table): without
+    this, load_data returns an empty frame and the first INSERT
+    fails with "no such table".
+    """
+    conn.execute(CREATE_INVENTORY_TABLE_SQL)
+    conn.commit()
+
+
 def initialize_data(conn):
     """Initializes the inventory table with some data."""
     cursor = conn.cursor()
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            item_name TEXT,
-            price REAL,
-            units_sold INTEGER,
-            units_left INTEGER,
-            cost_price REAL,
-            reorder_point INTEGER,
-            description TEXT
-        )
-        """
-    )
+    cursor.execute(CREATE_INVENTORY_TABLE_SQL)
 
     cursor.execute(
         """
