@@ -6,6 +6,7 @@ executed page-config and widget code at import time).
 """
 
 from collections import defaultdict
+import math
 from pathlib import Path
 import sqlite3
 
@@ -15,7 +16,9 @@ import pandas as pd
 def connect_db(db_path=None):
     """Connects to the sqlite database."""
 
-    DB_FILENAME = Path(db_path) if db_path is not None else Path(__file__).parent / "inventory.db"
+    DB_FILENAME = (
+        Path(db_path) if db_path is not None else Path(__file__).parent / "inventory.db"
+    )
     db_already_exists = DB_FILENAME.exists()
 
     conn = sqlite3.connect(DB_FILENAME)
@@ -115,19 +118,67 @@ def load_data(conn):
     return pd.DataFrame(data, columns=INVENTORY_COLUMNS)
 
 
+def _validate_inventory_row(row):
+    """Reject rows that would corrupt inventory semantics.
+
+    Raises ValueError when a name is blank, a price is
+    negative/non-numeric/non-finite, or a unit count is negative
+    or fractional. Booleans are rejected explicitly: bool is an
+    int subclass but never a valid amount or count here.
+    """
+    name = row.get("item_name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("item_name must not be empty")
+
+    for field in ("price", "cost_price"):
+        value = row.get(field)
+        if isinstance(value, bool):
+            raise ValueError(f"{field} must be a non-negative number")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field} must be a non-negative number") from None
+        if not math.isfinite(number) or number < 0:
+            raise ValueError(f"{field} must be a non-negative number")
+
+    for field in ("units_sold", "units_left", "reorder_point"):
+        value = row.get(field)
+        if isinstance(value, bool):
+            raise ValueError(f"{field} must be a non-negative integer")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field} must be a non-negative integer") from None
+        if not math.isfinite(number) or number < 0 or not number.is_integer():
+            raise ValueError(f"{field} must be a non-negative integer")
+
+
 def update_data(conn, df, changes):
-    """Updates the inventory data in the database."""
+    """Updates the inventory data in the database.
+
+    Edited and added rows are validated before anything is written,
+    so an invalid row raises ValueError and leaves the database
+    unchanged (no partial commits).
+    """
     cursor = conn.cursor()
 
+    edited_rows = []
     if changes.get("edited_rows"):
-        deltas = changes["edited_rows"]
-        rows = []
-
-        for i, delta in deltas.items():
+        for i, delta in changes["edited_rows"].items():
             row_dict = df.iloc[i].to_dict()
             row_dict.update(delta)
-            rows.append(row_dict)
+            edited_rows.append(row_dict)
 
+    added_rows = [
+        defaultdict(lambda: None, row) for row in changes.get("added_rows") or []
+    ]
+
+    for row in edited_rows:
+        _validate_inventory_row(row)
+    for row in added_rows:
+        _validate_inventory_row(row)
+
+    if edited_rows:
         cursor.executemany(
             """
             UPDATE inventory
@@ -141,10 +192,10 @@ def update_data(conn, df, changes):
                 description = :description
             WHERE id = :id
             """,
-            rows,
+            edited_rows,
         )
 
-    if changes.get("added_rows"):
+    if added_rows:
         cursor.executemany(
             """
             INSERT INTO inventory
@@ -152,7 +203,7 @@ def update_data(conn, df, changes):
             VALUES
                 (:id, :item_name, :price, :units_sold, :units_left, :cost_price, :reorder_point, :description)
             """,
-            (defaultdict(lambda: None, row) for row in changes["added_rows"]),
+            added_rows,
         )
 
     if changes.get("deleted_rows"):
