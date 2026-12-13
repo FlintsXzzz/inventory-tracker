@@ -1,7 +1,13 @@
 import streamlit as st
 import altair as alt
 
-from inventory_db import connect_db, initialize_data, load_data, update_data
+from inventory_db import (
+    connect_db,
+    ensure_schema,
+    initialize_data,
+    load_data,
+    update_data,
+)
 
 
 # Set the title and favicon that appear in the Browser's tab bar.
@@ -31,6 +37,7 @@ st.info(
 
 # Connect to database and create table if needed
 conn, db_was_just_created = connect_db()
+ensure_schema(conn)
 
 # Initialize data.
 if db_was_just_created:

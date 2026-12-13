@@ -5,6 +5,7 @@ import pytest
 from inventory_db import (
     INVENTORY_COLUMNS,
     connect_db,
+    ensure_schema,
     initialize_data,
     load_data,
     update_data,
@@ -140,6 +141,51 @@ def test_update_data_rejects_invalid_added_rows(db_path):
                 ]
             },
         )
+
+    assert len(load_data(conn)) == 22
+    conn.close()
+
+
+def test_ensure_schema_creates_table_for_preexisting_empty_file(db_path):
+    # A pre-existing empty file: connect_db reports "not just created",
+    # so initialize_data is skipped by the app; ensure_schema must
+    # still create the table so reads/writes work.
+    db_path.write_bytes(b"")
+    conn, created = connect_db(db_path)
+    assert created is False
+
+    ensure_schema(conn)
+    df = load_data(conn)
+    assert list(df.columns) == INVENTORY_COLUMNS
+    assert len(df) == 0
+
+    update_data(
+        conn,
+        df,
+        {
+            "added_rows": [
+                {
+                    "item_name": "First Item",
+                    "price": 2.0,
+                    "units_sold": 0,
+                    "units_left": 3,
+                    "cost_price": 1.0,
+                    "reorder_point": 1,
+                    "description": "added after ensure_schema",
+                }
+            ]
+        },
+    )
+    assert len(load_data(conn)) == 1
+    conn.close()
+
+
+def test_ensure_schema_is_idempotent_on_seeded_db(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+
+    ensure_schema(conn)
+    ensure_schema(conn)
 
     assert len(load_data(conn)) == 22
     conn.close()
