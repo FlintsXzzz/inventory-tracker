@@ -2,9 +2,11 @@
 
 import sqlite3
 import threading
+from pathlib import Path
 
 import pytest
 
+import inventory_db
 from inventory_db import (
     CREATE_INVENTORY_TABLE_SQL,
     INVENTORY_COLUMNS,
@@ -29,6 +31,46 @@ def test_connect_db_reports_creation_only_first_time(db_path):
     conn, created = connect_db(db_path)
     assert created is False
     conn.close()
+
+
+def test_connect_db_uses_env_var_when_no_path(tmp_path, monkeypatch):
+    env_db = tmp_path / "env-inventory.db"
+    monkeypatch.setenv("INVENTORY_DB_PATH", str(env_db))
+
+    conn, created = connect_db()
+    assert created is True
+    conn.close()
+
+    assert env_db.exists()
+
+
+def test_connect_db_explicit_path_wins_over_env(tmp_path, monkeypatch):
+    env_db = tmp_path / "env-inventory.db"
+    explicit_db = tmp_path / "explicit-inventory.db"
+    monkeypatch.setenv("INVENTORY_DB_PATH", str(env_db))
+
+    conn, _ = connect_db(explicit_db)
+    conn.close()
+
+    assert explicit_db.exists()
+    assert not env_db.exists()
+
+
+def test_connect_db_defaults_to_module_dir_without_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("INVENTORY_DB_PATH", raising=False)
+    fake_module_dir = tmp_path / "app"
+    fake_module_dir.mkdir()
+    monkeypatch.setattr(
+        inventory_db, "__file__", str(fake_module_dir / "inventory_db.py")
+    )
+
+    conn, created = connect_db()
+    try:
+        ((_, _, db_file),) = conn.execute("PRAGMA database_list").fetchall()
+        assert Path(db_file) == fake_module_dir / "inventory.db"
+        assert created is True
+    finally:
+        conn.close()
 
 
 def test_initialize_and_load_seed_data(db_path):
