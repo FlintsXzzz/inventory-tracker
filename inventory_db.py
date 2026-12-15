@@ -7,6 +7,7 @@ executed page-config and widget code at import time).
 
 from collections import defaultdict
 import math
+import os
 from pathlib import Path
 import sqlite3
 
@@ -14,14 +15,24 @@ import pandas as pd
 
 
 def connect_db(db_path=None):
-    """Connects to the sqlite database."""
+    """Connects to the sqlite database.
 
-    DB_FILENAME = (
-        Path(db_path) if db_path is not None else Path(__file__).parent / "inventory.db"
-    )
-    db_already_exists = DB_FILENAME.exists()
+    Path resolution, highest priority first: an explicit ``db_path``
+    argument, the ``INVENTORY_DB_PATH`` environment variable, then
+    ``inventory.db`` next to this module. The environment variable is
+    read at call time (not import time) so deployments and tests can
+    set it without re-importing the module.
+    """
 
-    conn = sqlite3.connect(DB_FILENAME)
+    if db_path is not None:
+        db_filename = Path(db_path)
+    elif os.environ.get("INVENTORY_DB_PATH"):
+        db_filename = Path(os.environ["INVENTORY_DB_PATH"])
+    else:
+        db_filename = Path(__file__).parent / "inventory.db"
+    db_already_exists = db_filename.exists()
+
+    conn = sqlite3.connect(db_filename)
     db_was_just_created = not db_already_exists
 
     return conn, db_was_just_created

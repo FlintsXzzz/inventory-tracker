@@ -19,6 +19,9 @@ this uses a simple SQLite database, but you can easily replace it with whatever 
    $ streamlit run streamlit_app.py
    ```
 
+   By default the SQLite database is `inventory.db` next to `inventory_db.py`;
+   set `INVENTORY_DB_PATH=/path/to/inventory.db` to store it elsewhere.
+
 ### Development
 
 The SQLite logic lives in `inventory_db.py` (separate from the Streamlit page in
