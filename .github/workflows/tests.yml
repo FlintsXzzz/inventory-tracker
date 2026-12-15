@@ -18,6 +18,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          # requirements.txt is a hash-checked lock: pip enforces hashes for
+          # every requirement in it. Install pytest separately (unhashed).
+          pip install -r requirements.txt
+          pip install pytest
       - name: Run tests
         run: python -m pytest -q

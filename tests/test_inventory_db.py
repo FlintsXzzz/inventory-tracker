@@ -613,3 +613,106 @@ def test_update_data_added_batch_is_atomic(db_path):
     assert len(after) == 22
     assert "Would be added" not in set(after["item_name"])
     conn.close()
+
+
+# ---------------------------------------------------------------------------
+# File permissions, numeric bounds, negative zero, OIDC flag
+
+
+def test_connect_db_restricts_file_permissions(db_path):
+    import stat
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("chmod is a no-op on Windows")
+    conn, _ = connect_db(db_path)
+    conn.close()
+
+    mode = stat.S_IMODE(db_path.stat().st_mode)
+    assert mode & 0o077 == 0
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        {"price": 1e308},
+        {"cost_price": 1e9 + 1},
+        {"price": -1e308},
+        {"units_sold": 1e9 + 1},
+        {"units_left": 1e308},
+        {"reorder_point": float("inf")},
+    ],
+)
+def test_update_data_rejects_out_of_bounds_rows(db_path, delta):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(conn, df, {"edited_rows": {0: delta}})
+
+    after = load_data(conn)
+    assert after.iloc[0]["price"] == 1.5
+    conn.close()
+
+
+def test_update_data_accepts_boundary_values(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    update_data(
+        conn,
+        df,
+        {"edited_rows": {0: {"price": 1e9, "units_left": 1e9}}},
+    )
+
+    row = conn.execute(
+        "SELECT price, units_left FROM inventory WHERE id = ?", (int(df.iloc[0]["id"]),)
+    ).fetchone()
+    assert row == (1e9, 1e9)
+    conn.close()
+
+
+def test_update_data_normalizes_negative_zero(db_path):
+    import math
+
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    update_data(
+        conn,
+        df,
+        {
+            "added_rows": [
+                {
+                    "item_name": "Negative zero",
+                    "price": -0.0,
+                    "cost_price": 0,
+                    "units_sold": 0,
+                    "units_left": 0,
+                    "reorder_point": 0,
+                    "description": "sign check",
+                }
+            ]
+        },
+    )
+
+    price = conn.execute(
+        "SELECT price FROM inventory WHERE item_name = 'Negative zero'"
+    ).fetchone()[0]
+    assert price == 0.0
+    assert math.copysign(1.0, price) == 1.0
+    conn.close()
+
+
+def test_oidc_enabled_reads_env_at_call_time(monkeypatch):
+    monkeypatch.delenv("INVENTORY_OIDC_ENABLED", raising=False)
+    assert inventory_db.oidc_enabled() is False
+
+    monkeypatch.setenv("INVENTORY_OIDC_ENABLED", "1")
+    assert inventory_db.oidc_enabled() is True
+
+    monkeypatch.setenv("INVENTORY_OIDC_ENABLED", "true")
+    assert inventory_db.oidc_enabled() is False
