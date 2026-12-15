@@ -35,7 +35,23 @@ def connect_db(db_path=None):
     conn = sqlite3.connect(db_filename)
     db_was_just_created = not db_already_exists
 
+    # The database holds the store's prices and stock: keep it owner-only.
+    # Best effort -- chmod is unavailable on some platforms (Windows).
+    try:
+        os.chmod(db_filename, 0o600)
+    except OSError:
+        pass
+
     return conn, db_was_just_created
+
+
+def oidc_enabled():
+    """Whether the optional OIDC login gate is on.
+
+    Read at call time so tests and deployments can toggle it without
+    re-importing; default off keeps the app open as before.
+    """
+    return os.environ.get("INVENTORY_OIDC_ENABLED") == "1"
 
 
 CREATE_INVENTORY_TABLE_SQL = """
@@ -164,14 +180,27 @@ def load_data(conn):
     return pd.DataFrame(data, columns=INVENTORY_COLUMNS)
 
 
+# SQLite REAL stores any finite double; these caps keep a typo (or a
+# crafted request) from persisting absurd values.
+MAX_MONEY = 1e9
+MAX_COUNT = 1e9
+
+
 def _validate_inventory_row(row):
-    """Reject rows that would corrupt inventory semantics.
+    """Validate a row and return a normalized copy.
 
     Raises ValueError when a name is blank, a price is
     negative/non-numeric/non-finite, or a unit count is negative
     or fractional. Booleans are rejected explicitly: bool is an
     int subclass but never a valid amount or count here.
+
+    Normalization: ``-0.0`` becomes ``0.0`` (``value + 0.0`` keeps the
+    sign, a plain comparison does not fix it), so the stored value has
+    no surprising negative zero.
     """
+    # Keep the "missing key binds as NULL" behavior of added rows.
+    normalized = defaultdict(lambda: None, row)
+
     name = row.get("item_name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("item_name must not be empty")
@@ -184,8 +213,9 @@ def _validate_inventory_row(row):
             number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{field} must be a non-negative number") from None
-        if not math.isfinite(number) or number < 0:
+        if not math.isfinite(number) or number < 0 or number > MAX_MONEY:
             raise ValueError(f"{field} must be a non-negative number")
+        normalized[field] = 0.0 if number == 0 else value
 
     for field in ("units_sold", "units_left", "reorder_point"):
         value = row.get(field)
@@ -195,8 +225,16 @@ def _validate_inventory_row(row):
             number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{field} must be a non-negative integer") from None
-        if not math.isfinite(number) or number < 0 or not number.is_integer():
+        if (
+            not math.isfinite(number)
+            or number < 0
+            or number > MAX_COUNT
+            or not number.is_integer()
+        ):
             raise ValueError(f"{field} must be a non-negative integer")
+        normalized[field] = 0 if number == 0 else value
+
+    return normalized
 
 
 def update_data(conn, df, changes):
@@ -219,10 +257,8 @@ def update_data(conn, df, changes):
         defaultdict(lambda: None, row) for row in changes.get("added_rows") or []
     ]
 
-    for row in edited_rows:
-        _validate_inventory_row(row)
-    for row in added_rows:
-        _validate_inventory_row(row)
+    edited_rows = [_validate_inventory_row(row) for row in edited_rows]
+    added_rows = [_validate_inventory_row(row) for row in added_rows]
 
     if edited_rows:
         cursor.executemany(

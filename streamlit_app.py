@@ -6,6 +6,7 @@ from inventory_db import (
     ensure_schema,
     initialize_data,
     load_data,
+    oidc_enabled,
     update_data,
 )
 
@@ -34,6 +35,14 @@ st.info(
     And don't forget to commit your changes when you're done.
     """
 )
+
+# Optional OIDC gate (INVENTORY_OIDC_ENABLED=1). Off by default, so the
+# app behaves exactly as before; when on, an anonymous visitor is sent to
+# the configured provider before any inventory data is rendered.
+# See README for the Streamlit [auth] secrets this requires.
+if oidc_enabled() and not st.user.is_logged_in:
+    st.login()
+    st.stop()
 
 # Connect to database and create table if needed
 conn, db_was_just_created = connect_db()
