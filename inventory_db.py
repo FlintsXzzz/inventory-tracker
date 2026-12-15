@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS inventory (
 """
 
 
+def _inventory_table_columns(conn):
+    """Return the column names of the inventory table (empty if missing)."""
+    return [row[1] for row in conn.execute("PRAGMA table_info(inventory)")]
+
+
 def ensure_schema(conn):
     """Create the inventory table if it is missing (no seeding).
 
@@ -48,16 +53,26 @@ def ensure_schema(conn):
     (e.g. a touched empty inventory.db, or a dropped table): without
     this, load_data returns an empty frame and the first INSERT
     fails with "no such table".
+
+    A table that exists with the wrong shape (e.g. an older/partial
+    schema) is rejected with a clear error instead of being used:
+    CREATE TABLE IF NOT EXISTS is a no-op there, and reads/writes
+    would otherwise fail later with confusing sqlite/pandas errors.
     """
     conn.execute(CREATE_INVENTORY_TABLE_SQL)
+    columns = _inventory_table_columns(conn)
+    missing = [column for column in INVENTORY_COLUMNS if column not in columns]
+    if missing:
+        raise sqlite3.DatabaseError(
+            "inventory table is missing required columns: " + ", ".join(missing)
+        )
     conn.commit()
 
 
 def initialize_data(conn):
     """Initializes the inventory table with some data."""
+    ensure_schema(conn)
     cursor = conn.cursor()
-
-    cursor.execute(CREATE_INVENTORY_TABLE_SQL)
 
     # Idempotent: never seed a database that already has rows
     # (a second call previously duplicated all 22 seed items).
@@ -130,7 +145,7 @@ def load_data(conn):
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT * FROM inventory")
+        cursor.execute(f"SELECT {', '.join(INVENTORY_COLUMNS)} FROM inventory")
         data = cursor.fetchall()
     except sqlite3.Error:
         return pd.DataFrame(columns=INVENTORY_COLUMNS)

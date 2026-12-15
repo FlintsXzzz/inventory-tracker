@@ -1,8 +1,11 @@
 """Tests for the SQLite inventory layer (no Streamlit runtime needed)."""
 
+import sqlite3
+
 import pytest
 
 from inventory_db import (
+    CREATE_INVENTORY_TABLE_SQL,
     INVENTORY_COLUMNS,
     connect_db,
     ensure_schema,
@@ -227,4 +230,153 @@ def test_initialize_data_does_not_seed_nonempty_table(db_path):
     df = load_data(conn)
     assert len(df) == 1
     assert df.iloc[0]["item_name"] == "Only Item"
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Database-state matrix: every case gets a fresh tmp_path SQLite file.
+
+
+def _prepare_nonexistent(db_path):
+    pass
+
+
+def _prepare_zero_byte(db_path):
+    db_path.write_bytes(b"")
+
+
+def _prepare_schema_no_rows(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute(CREATE_INVENTORY_TABLE_SQL)
+    conn.commit()
+    conn.close()
+
+
+def _prepare_schema_with_rows(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute(CREATE_INVENTORY_TABLE_SQL)
+    conn.execute(
+        "INSERT INTO inventory (item_name, price, units_sold, units_left, "
+        "cost_price, reorder_point, description) "
+        "VALUES ('Pre-existing item', 4.20, 1, 2, 2.00, 1, 'kept as-is')"
+    )
+    conn.commit()
+    conn.close()
+
+
+def _prepare_unrelated_table(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE something_else (x INTEGER)")
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "prepare, expected_rows, expected_first_name",
+    [
+        (_prepare_nonexistent, 22, "Bottled Water (500ml)"),
+        (_prepare_zero_byte, 22, "Bottled Water (500ml)"),
+        (_prepare_schema_no_rows, 22, "Bottled Water (500ml)"),
+        (_prepare_schema_with_rows, 1, "Pre-existing item"),
+        (_prepare_unrelated_table, 22, "Bottled Water (500ml)"),
+    ],
+    ids=[
+        "nonexistent",
+        "zero-byte",
+        "schema-no-rows",
+        "schema-with-rows",
+        "unrelated-table-only",
+    ],
+)
+def test_initialize_data_across_database_states(
+    db_path, prepare, expected_rows, expected_first_name
+):
+    prepare(db_path)
+
+    conn, _ = connect_db(db_path)
+    ensure_schema(conn)
+    initialize_data(conn)
+
+    df = load_data(conn)
+    assert list(df.columns) == INVENTORY_COLUMNS
+    assert len(df) == expected_rows
+    assert df.iloc[0]["item_name"] == expected_first_name
+    conn.close()
+
+
+def test_initialize_data_never_duplicates_seed_rows(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    initialize_data(conn)
+
+    rows = list(conn.execute("SELECT id, item_name FROM inventory"))
+    assert len(rows) == 22
+    assert len({name for _, name in rows}) == 22
+    assert len({row_id for row_id, _ in rows}) == 22
+    conn.close()
+
+
+def _create_partial_inventory(db_path, with_row):
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE inventory (id INTEGER PRIMARY KEY AUTOINCREMENT, item_name TEXT)"
+    )
+    if with_row:
+        conn.execute("INSERT INTO inventory (item_name) VALUES ('Legacy item')")
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("with_row", [False, True], ids=["empty", "with-row"])
+def test_ensure_schema_rejects_inventory_table_with_missing_columns(db_path, with_row):
+    _create_partial_inventory(db_path, with_row=with_row)
+    conn, _ = connect_db(db_path)
+
+    with pytest.raises(sqlite3.DatabaseError, match="missing required columns"):
+        ensure_schema(conn)
+
+    conn.close()
+
+
+@pytest.mark.parametrize("with_row", [False, True], ids=["empty", "with-row"])
+def test_initialize_data_rejects_inventory_table_with_missing_columns(
+    db_path, with_row
+):
+    _create_partial_inventory(db_path, with_row=with_row)
+    conn, _ = connect_db(db_path)
+
+    with pytest.raises(sqlite3.DatabaseError, match="missing required columns"):
+        initialize_data(conn)
+
+    conn.close()
+
+
+def test_load_data_ignores_extra_table_columns(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute(CREATE_INVENTORY_TABLE_SQL)
+    conn.execute("ALTER TABLE inventory ADD COLUMN legacy_note TEXT")
+    conn.execute(
+        "INSERT INTO inventory (item_name, price, legacy_note) "
+        "VALUES ('Legacy item', 2.50, 'note')"
+    )
+    conn.commit()
+
+    df = load_data(conn)
+
+    assert list(df.columns) == INVENTORY_COLUMNS
+    assert len(df) == 1
+    assert df.iloc[0]["item_name"] == "Legacy item"
+    assert df.iloc[0]["price"] == 2.50
+    conn.close()
+
+
+def test_corrupt_database_file_raises_clear_error(db_path):
+    db_path.write_bytes(b"this is definitely not a sqlite database" * 10)
+
+    conn, created = connect_db(db_path)
+    assert created is False
+
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        ensure_schema(conn)
+
     conn.close()
