@@ -1,6 +1,7 @@
 """Tests for the SQLite inventory layer (no Streamlit runtime needed)."""
 
 import sqlite3
+import threading
 
 import pytest
 
@@ -379,4 +380,194 @@ def test_corrupt_database_file_raises_clear_error(db_path):
     with pytest.raises(sqlite3.DatabaseError, match="not a database"):
         ensure_schema(conn)
 
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Partial seed, interleaved connections and batch atomicity.
+
+
+def test_partial_seed_is_preserved_and_not_topped_up(db_path):
+    # A table holding only a SUBSET of the seed rows must be left alone:
+    # initialize_data short-circuits on "any row exists" (documented
+    # idempotency), so it neither duplicates nor re-seeds the missing rows.
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    conn.execute("DELETE FROM inventory WHERE id > 3")
+    conn.commit()
+    kept = list(conn.execute("SELECT id, item_name FROM inventory"))
+
+    initialize_data(conn)
+
+    rows = list(conn.execute("SELECT id, item_name FROM inventory"))
+    assert rows == kept
+    assert len(rows) == 3
+    assert len({name for _, name in rows}) == 3  # no duplicates
+    assert len(load_data(conn)) == 3
+    conn.close()
+
+
+def test_single_row_table_is_not_seeded(db_path):
+    # The minimal partial seed: one hand-inserted row into an empty schema.
+    conn, _ = connect_db(db_path)
+    ensure_schema(conn)
+    conn.execute("INSERT INTO inventory (item_name) VALUES ('Partial seed row')")
+    conn.commit()
+
+    initialize_data(conn)
+
+    df = load_data(conn)
+    assert len(df) == 1
+    assert df.iloc[0]["item_name"] == "Partial seed row"
+    conn.close()
+
+
+def test_two_connections_see_each_others_commits(db_path):
+    conn_a, _ = connect_db(db_path)
+    initialize_data(conn_a)
+    conn_b, _ = connect_db(db_path)
+
+    # A commits an insert; B (separate connection) must observe it.
+    update_data(
+        conn_a,
+        load_data(conn_a),
+        {
+            "added_rows": [
+                {
+                    "item_name": "Interleaved item",
+                    "price": 4.0,
+                    "units_sold": 0,
+                    "units_left": 5,
+                    "cost_price": 2.0,
+                    "reorder_point": 1,
+                    "description": "written by conn A",
+                }
+            ]
+        },
+    )
+    assert "Interleaved item" in set(load_data(conn_b)["item_name"])
+
+    # B commits an update; A re-reads and must see it (no lost update).
+    df_b = load_data(conn_b)
+    position = df_b.index[df_b["item_name"] == "Interleaved item"][0]
+    update_data(conn_b, df_b, {"edited_rows": {position: {"units_left": 42}}})
+
+    after_a = load_data(conn_a)
+    assert (
+        after_a.loc[after_a["item_name"] == "Interleaved item", "units_left"].iloc[0]
+        == 42
+    )
+    conn_a.close()
+    conn_b.close()
+
+
+def test_threaded_updates_do_not_lose_writes(db_path):
+    # Real concurrency: two threads, one connection each, sequential
+    # commits on different rows. SQLite serializes the writers; the
+    # busy timeout makes lock contention wait instead of flaking.
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    initial = dict(
+        conn.execute("SELECT id, units_left FROM inventory WHERE id IN (1, 2)")
+    )
+    conn.close()
+
+    rounds = 25
+    start = threading.Barrier(2)
+    errors = []
+
+    def bump(row_id):
+        try:
+            worker, _ = connect_db(db_path)
+            worker.execute("PRAGMA busy_timeout = 30000")
+            start.wait(timeout=10)
+            for _ in range(rounds):
+                worker.execute(
+                    "UPDATE inventory SET units_left = units_left + 1 WHERE id = ?",
+                    (row_id,),
+                )
+                worker.commit()
+            worker.close()
+        except BaseException as exc:  # re-raised in the main thread below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=bump, args=(row_id,)) for row_id in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert not errors, errors
+    assert not any(thread.is_alive() for thread in threads)
+
+    conn, _ = connect_db(db_path)
+    final = dict(
+        conn.execute("SELECT id, units_left FROM inventory WHERE id IN (1, 2)")
+    )
+    assert final == {row_id: value + rounds for row_id, value in initial.items()}
+    conn.close()
+
+
+def test_update_data_edited_batch_is_atomic(db_path):
+    # One invalid row aborts the whole batch: the valid edit before it
+    # must not be written (validate-all, then execute).
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(
+            conn,
+            df,
+            {
+                "edited_rows": {
+                    0: {"price": 9.99},  # valid
+                    1: {"units_left": -1},  # invalid
+                }
+            },
+        )
+
+    after = load_data(conn)
+    assert len(after) == 22
+    assert after.iloc[0]["price"] == 1.5
+    assert after.iloc[1]["units_left"] == 8
+    conn.close()
+
+
+def test_update_data_added_batch_is_atomic(db_path):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(
+            conn,
+            df,
+            {
+                "added_rows": [
+                    {
+                        "item_name": "Would be added",
+                        "price": 1.0,
+                        "units_sold": 0,
+                        "units_left": 1,
+                        "cost_price": 0.5,
+                        "reorder_point": 0,
+                        "description": "valid row",
+                    },
+                    {
+                        "item_name": "   ",  # invalid: blank name
+                        "price": 1.0,
+                        "units_sold": 0,
+                        "units_left": 1,
+                        "cost_price": 0.5,
+                        "reorder_point": 0,
+                        "description": "invalid row",
+                    },
+                ]
+            },
+        )
+
+    after = load_data(conn)
+    assert len(after) == 22
+    assert "Would be added" not in set(after["item_name"])
     conn.close()
