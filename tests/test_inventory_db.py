@@ -716,3 +716,42 @@ def test_oidc_enabled_reads_env_at_call_time(monkeypatch):
 
     monkeypatch.setenv("INVENTORY_OIDC_ENABLED", "true")
     assert inventory_db.oidc_enabled() is False
+
+
+# ---------------------------------------------------------------------------
+# Validation edge types and OIDC flag parsing matrix.
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        {"price": True},
+        {"units_left": False},
+        {"price": float("nan")},
+        {"units_sold": float("nan")},
+        {"cost_price": "not-a-number"},
+        {"reorder_point": None},
+    ],
+    ids=["bool-price", "bool-count", "nan-price", "nan-count", "garbage", "none"],
+)
+def test_update_data_rejects_bool_nan_and_missing_values(db_path, delta):
+    conn, _ = connect_db(db_path)
+    initialize_data(conn)
+    df = load_data(conn)
+
+    with pytest.raises(ValueError):
+        update_data(conn, df, {"edited_rows": {0: delta}})
+
+    after = load_data(conn)
+    assert after.iloc[0]["item_name"] == "Bottled Water (500ml)"
+    assert after.iloc[0]["price"] == 1.5
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [("1", True), ("0", False), ("", False), ("true", False), ("yes", False)],
+)
+def test_oidc_enabled_flag_parsing(monkeypatch, value, expected):
+    monkeypatch.setenv("INVENTORY_OIDC_ENABLED", value)
+    assert inventory_db.oidc_enabled() is expected
